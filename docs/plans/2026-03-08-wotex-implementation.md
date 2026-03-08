@@ -4,11 +4,25 @@
 
 **Goal:** 实现一个类 Word 的 Web 论文编辑器，用户通过工具栏设置格式后书写内容，后端透明转换为 LaTeX 并编译 PDF。
 
-**Architecture:** React + TipTap 前端编辑器通过 REST API 与 Python FastAPI 后端通信。后端接收文档 JSON 结构，使用 Jinja2 渲染 LaTeX 模板，调用 XeLaTeX 编译生成 PDF。大模型集成走 OpenAI 兼容协议。
+**Architecture:** React + TipTap 前端编辑器通过 REST API 与 Python FastAPI 后端通信。后端接收文档 JSON 结构（TipTap getJSON），使用 Jinja2（`\VAR{}`/`\BLOCK{}` 分隔符）渲染 LaTeX 模板，调用 latexmk + XeLaTeX 编译生成 PDF。大模型集成走 OpenAI 兼容协议 + SSE 流式输出。
 
-**Tech Stack:** React 18 + TypeScript + TipTap 2 + Vite | Python 3.11+ + FastAPI + Jinja2 + XeLaTeX | PDF.js
+**Tech Stack:** React 18 + TypeScript + TipTap 2 + Vite + react-pdf | Python 3.11+ + FastAPI + Jinja2 + openai + latexmk/XeLaTeX | ctexbook
 
 **Design Doc:** `docs/plans/2026-03-08-wotex-design.md`
+**Research Doc:** `docs/plans/2026-03-08-wotex-research.md`
+
+### 基于研究的关键技术决策
+
+1. **编辑器序列化**：使用 `getJSON()` / `setContent(json)` 替代 HTML，结构化数据更利于后端处理
+2. **Jinja2 分隔符**：采用 `\VAR{}` / `\BLOCK{}` 风格，LaTeX 社区最流行方案
+3. **PDF 预览**：使用 `react-pdf`（wojtekmaj）替代 iframe，支持分页/缩放/下载
+4. **编译器封装**：使用 `latexmk -pdfxe` 替代手动多次 xelatex，自动处理目录/引用/biber
+5. **LaTeX 文档类**：使用 `ctexbook`，自动处理中文本地化
+6. **参考文献**：BibLaTeX + biber 后端，支持 `gb7714-2015` 国标
+7. **LLM 流式**：FastAPI SSE + `openai.AsyncOpenAI` 流式输出
+8. **AI Diff**：集成 `@buddhima_a/tiptap-diff-suggestions` 实现建议接受/拒绝
+9. **特殊字符**：`escape_latex` 过滤器处理用户输入中的 LaTeX 特殊字符
+10. **中文字体**：跨平台 fallback 链（SimSun/STSong/Songti SC）+ ctex fontset 自动检测
 
 ---
 
@@ -38,8 +52,9 @@ uvicorn[standard]==0.34.0
 python-multipart==0.0.20
 jinja2==3.1.5
 pydantic==2.10.4
-httpx==0.28.1
+openai>=1.0.0
 python-dotenv==1.0.1
+sse-starlette>=2.0
 ```
 
 **Step 3: 编写 FastAPI 入口 main.py**
@@ -119,7 +134,8 @@ npm install @tiptap/react @tiptap/starter-kit @tiptap/pm \
   @tiptap/extension-font-family @tiptap/extension-text-style \
   @tiptap/extension-font-size @tiptap/extension-image \
   @tiptap/extension-placeholder
-npm install pdfjs-dist
+npm install react-pdf pdfjs-dist
+npm install @buddhima_a/tiptap-diff-suggestions
 npm install -D @types/node
 ```
 
@@ -300,13 +316,11 @@ git commit -m "feat: 定义后端 Pydantic 数据模型"
 % templates/default/thesis.cls
 \NeedsTeXFormat{LaTeX2e}
 \ProvidesClass{thesis}[2024/01/01 WoTeX Default Thesis Template]
-\LoadClass[12pt,a4paper]{article}
+\LoadClass[12pt,a4paper,UTF8]{ctexbook}
 
-% 中文支持
-\RequirePackage[UTF8]{ctex}
+% 宏包
 \RequirePackage{geometry}
 \RequirePackage{graphicx}
-\RequirePackage{titlesec}
 \RequirePackage{setspace}
 \RequirePackage{fancyhdr}
 \RequirePackage{hyperref}
@@ -325,14 +339,11 @@ git commit -m "feat: 定义后端 Pydantic 数据模型"
 \fancyhead[C]{\small\leftmark}
 \fancyfoot[C]{\thepage}
 
-% 标题格式
-\titleformat{\section}{\centering\heiti\zihao{3}\bfseries}{\thesection}{1em}{}
-\titleformat{\subsection}{\heiti\zihao{-3}}{\thesubsection}{1em}{}
-\titleformat{\subsubsection}{\heiti\zihao{4}}{\thesubsubsection}{1em}{}
-
-% 正文默认字体
+% 英文主字体
 \setmainfont{Times New Roman}
-\setCJKmainfont{SimSun}
+
+% 中文字号命令快捷方式（ctex 已内置 \zihao）
+% \songti \heiti \kaishu \fangsong 也已由 ctex 定义
 ```
 
 **Step 2: 创建 preamble、cover、abstract 模板（Jinja2 格式）**
@@ -459,16 +470,24 @@ def generate_latex_project(request: CompileRequest, project_id: str) -> str:
     if os.path.exists(cls_src):
         shutil.copy2(cls_src, os.path.join(project_dir, "template", "thesis.cls"))
 
-    # Jinja2 环境
+    # Jinja2 环境（使用 \VAR{} / \BLOCK{} 分隔符，LaTeX 社区标准）
     env = Environment(
         loader=FileSystemLoader(template_dir),
-        block_start_string="<%",
-        block_end_string="%>",
-        variable_start_string="<<",
-        variable_end_string=">>",
-        comment_start_string="<#",
-        comment_end_string="#>",
+        block_start_string="\\BLOCK{",
+        block_end_string="}",
+        variable_start_string="\\VAR{",
+        variable_end_string="}",
+        comment_start_string="\\#{",
+        comment_end_string="}",
+        line_statement_prefix="%%",
+        line_comment_prefix="%#",
+        trim_blocks=True,
+        lstrip_blocks=True,
+        autoescape=False,
     )
+
+    # 注册 LaTeX 特殊字符转义 filter
+    env.filters['escape_latex'] = _escape_latex
 
     context = {
         "global_config": request.global_config.model_dump(),
@@ -516,7 +535,7 @@ def _render_template(env: Environment, template_name: str, output_path: str, con
         pass  # 模板不存在则跳过
 ```
 
-**注意：** Jinja2 使用自定义分隔符 `<< >>` 和 `<% %>`，避免与 LaTeX 的 `{{ }}` 冲突。对应地，Task 4 中的 `.j2` 模板文件中的 `{{ }}` 都需要替换为 `<< >>` 语法。
+**注意：** Jinja2 使用 `\VAR{}` / `\BLOCK{}` 分隔符（LaTeX 社区标准方案），避免与 LaTeX 的 `{{ }}` 冲突。同时注册了 `escape_latex` filter 处理用户输入中的特殊字符。对应地，Task 4 中的 `.j2` 模板文件都需要使用 `\VAR{...}` 和 `\BLOCK{...}` 语法。
 
 **Step 2: Commit**
 
@@ -538,37 +557,71 @@ git commit -m "feat: 实现 LaTeX 项目文件生成服务"
 # backend/app/services/compiler.py
 import asyncio
 import os
+import re
 import logging
 
 logger = logging.getLogger(__name__)
 
+# 常见 LaTeX 错误的中文友好提示
+ERROR_PATTERNS = {
+    r'! LaTeX Error: File `(.+)\' not found':
+        '缺少文件：{}。请确认文件路径正确或安装对应的 LaTeX 宏包。',
+    r'! Font .+ not found':
+        '字体未找到。请检查字体是否已安装，或改用 fontset=fandol。',
+    r'! Undefined control sequence':
+        '未定义的命令。可能缺少 \\usepackage 或命令拼写有误。',
+    r'! Missing \$ inserted':
+        '数学模式错误。文本中可能包含未转义的 $、_ 或 ^ 字符。',
+}
 
-async def compile_latex(project_dir: str) -> str:
+
+def humanize_error(error_line: str) -> str:
+    """将 LaTeX 错误转换为用户友好的中文提示"""
+    for pattern, message in ERROR_PATTERNS.items():
+        match = re.search(pattern, error_line)
+        if match:
+            return message.format(*match.groups()) if match.groups() else message
+    return f'编译错误：{error_line}'
+
+
+async def compile_latex(project_dir: str, timeout: int = 120) -> str:
     """
-    在 project_dir 中执行 xelatex 编译，返回生成的 PDF 文件路径。
-    执行两次编译以确保目录和引用正确。
+    使用 latexmk 编译 LaTeX 项目，返回生成的 PDF 文件路径。
+    latexmk 自动处理多次编译、biber 调用等。
     """
     main_tex = os.path.join(project_dir, "main.tex")
     if not os.path.exists(main_tex):
         raise FileNotFoundError(f"main.tex not found in {project_dir}")
 
-    # 执行两次编译（目录 + 交叉引用）
-    for i in range(2):
-        process = await asyncio.create_subprocess_exec(
-            "xelatex",
-            "-interaction=nonstopmode",
-            "-output-directory", project_dir,
-            main_tex,
-            cwd=project_dir,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        stdout, stderr = await process.communicate()
+    process = await asyncio.create_subprocess_exec(
+        "latexmk",
+        "-pdfxe",
+        "-interaction=nonstopmode",
+        "-halt-on-error",
+        "-file-line-error",
+        f"-output-directory={project_dir}",
+        main_tex,
+        cwd=project_dir,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
 
-        if process.returncode != 0:
-            log_content = stdout.decode("utf-8", errors="replace")
-            logger.error(f"XeLaTeX compilation failed (pass {i+1}):\n{log_content}")
-            raise RuntimeError(f"XeLaTeX compilation failed (pass {i+1}). Check logs for details.")
+    try:
+        stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
+    except asyncio.TimeoutError:
+        process.kill()
+        await process.communicate()
+        raise RuntimeError(f"编译超时（{timeout}秒）")
+
+    if process.returncode != 0:
+        log_content = stdout.decode("utf-8", errors="replace")
+        errors = []
+        for line in log_content.split('\n'):
+            if line.startswith('!') or ':' in line and 'Error' in line:
+                errors.append(humanize_error(line.strip()))
+        error_msg = '\n'.join(errors[:5]) if errors else "编译失败，请检查 LaTeX 源文件"
+        logger.error(f"latexmk compilation failed:\n{log_content[-2000:]}")
+        raise RuntimeError(error_msg)
 
     pdf_path = os.path.join(project_dir, "main.pdf")
     if not os.path.exists(pdf_path):
@@ -819,17 +872,33 @@ git commit -m "feat: 实现模板上传与解析 API"
 
 ```python
 # backend/app/services/llm_client.py
-import httpx
+from openai import AsyncOpenAI
 from app.models.llm import LlmConfigModel
 
 # 运行时配置存储（单机无数据库，内存存储）
 _llm_config: LlmConfigModel | None = None
 
 SYSTEM_PROMPTS = {
-    "polish": "你是一个学术论文润色助手。请对以下文本进行学术化润色，保持原意，提升表达的专业性和流畅性。只返回润色后的文本，不要加任何解释。",
-    "continue": "你是一个学术论文写作助手。请根据以下文本的上下文和风格，续写一段内容。只返回续写的文本。",
-    "summarize": "你是一个学术论文摘要生成助手。请为以下文本生成一段简洁的摘要。只返回摘要文本。",
-    "translate": "你是一个学术翻译助手。如果以下文本是中文，请翻译为英文；如果是英文，请翻译为中文。只返回翻译结果。",
+    "polish": (
+        "你是一位资深中文学术编辑。你的任务：\n"
+        "1. 改进语法、清晰度、简洁性和学术风格\n"
+        "2. 保持作者的原始含义和论证逻辑\n"
+        "3. 只返回润色后的文本，不包含解释\n"
+        "4. 如果原文已经写得很好，原样返回"
+    ),
+    "continue": (
+        "你是一个学术论文写作助手。请根据以下文本的上下文和风格，"
+        "续写一段内容。保持术语一致性和论证逻辑连贯。只返回续写的文本。"
+    ),
+    "summarize": (
+        "你是一个学术论文摘要生成助手。请为以下文本生成一段简洁的摘要，"
+        "突出核心观点和关键发现。只返回摘要文本。"
+    ),
+    "translate": (
+        "你是一位科学翻译专家。如果以下文本是中文，请翻译为学术英文；"
+        "如果是英文，请翻译为学术中文。使用领域标准术语，确保自然的目标语言表达。"
+        "只返回翻译结果。"
+    ),
 }
 
 
@@ -842,34 +911,52 @@ def get_llm_config() -> LlmConfigModel | None:
     return _llm_config
 
 
-async def chat_completion(text: str, action: str) -> str:
-    """调用大模型进行写作辅助。"""
+def _get_client() -> AsyncOpenAI:
     if not _llm_config:
         raise ValueError("LLM 未配置，请先在设置中配置大模型参数")
+    return AsyncOpenAI(
+        api_key=_llm_config.api_key,
+        base_url=f"{_llm_config.url.rstrip('/')}/v1",
+    )
 
+
+async def chat_completion(text: str, action: str) -> str:
+    """调用大模型进行写作辅助（非流式）。"""
     system_prompt = SYSTEM_PROMPTS.get(action)
     if not system_prompt:
         raise ValueError(f"不支持的操作: {action}")
 
-    url = f"{_llm_config.url.rstrip('/')}/v1/chat/completions"
-    headers = {
-        "Authorization": f"Bearer {_llm_config.api_key}",
-        "Content-Type": "application/json",
-    }
-    payload = {
-        "model": _llm_config.model_name,
-        "messages": [
+    client = _get_client()
+    response = await client.chat.completions.create(
+        model=_llm_config.model_name,
+        messages=[
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": text},
         ],
-        "temperature": 0.7,
-    }
+        temperature=0.7,
+    )
+    return response.choices[0].message.content
 
-    async with httpx.AsyncClient(timeout=60.0) as client:
-        response = await client.post(url, json=payload, headers=headers)
-        response.raise_for_status()
-        data = response.json()
-        return data["choices"][0]["message"]["content"]
+
+async def chat_completion_stream(text: str, action: str):
+    """调用大模型进行写作辅助（流式 SSE）。"""
+    system_prompt = SYSTEM_PROMPTS.get(action)
+    if not system_prompt:
+        raise ValueError(f"不支持的操作: {action}")
+
+    client = _get_client()
+    stream = await client.chat.completions.create(
+        model=_llm_config.model_name,
+        messages=[
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": text},
+        ],
+        temperature=0.7,
+        stream=True,
+    )
+    async for chunk in stream:
+        if chunk.choices[0].delta.content:
+            yield chunk.choices[0].delta.content
 
 
 async def test_connection() -> dict:
@@ -904,8 +991,12 @@ git commit -m "feat: 实现 OpenAI 兼容 LLM 客户端服务"
 ```python
 # backend/app/api/llm.py
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import StreamingResponse
 from app.models.llm import LlmConfigModel, LlmChatRequest, LlmChatResponse
-from app.services.llm_client import set_llm_config, get_llm_config, chat_completion, test_connection
+from app.services.llm_client import (
+    set_llm_config, get_llm_config, chat_completion,
+    chat_completion_stream, test_connection,
+)
 
 router = APIRouter(prefix="/api/llm", tags=["llm"])
 
@@ -940,7 +1031,7 @@ async def test_llm():
 
 @router.post("/chat", response_model=LlmChatResponse)
 async def llm_chat(request: LlmChatRequest):
-    """写作辅助：润色/续写/缩写/翻译。"""
+    """写作辅助：润色/续写/缩写/翻译（非流式）。"""
     try:
         result = await chat_completion(request.text, request.action)
         return LlmChatResponse(result=result)
@@ -948,6 +1039,20 @@ async def llm_chat(request: LlmChatRequest):
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"大模型调用失败: {str(e)}")
+
+
+@router.post("/stream")
+async def llm_stream(request: LlmChatRequest):
+    """写作辅助：流式 SSE 输出，用户实时看到 AI 逐字生成。"""
+    async def generate():
+        try:
+            async for token in chat_completion_stream(request.text, request.action):
+                yield f"data: {token}\n\n"
+            yield "data: [DONE]\n\n"
+        except Exception as e:
+            yield f"data: [ERROR] {str(e)}\n\n"
+
+    return StreamingResponse(generate(), media_type="text/event-stream")
 ```
 
 **Step 2: 在 main.py 中注册路由**
@@ -1056,11 +1161,11 @@ export const BLOCK_TYPES = [
 ] as const;
 
 export const FONTS = [
-  { label: "宋体", value: "SimSun, serif" },
-  { label: "黑体", value: "SimHei, sans-serif" },
-  { label: "楷体", value: "KaiTi, serif" },
-  { label: "仿宋", value: "FangSong, serif" },
-  { label: "Times New Roman", value: "Times New Roman, serif" },
+  { label: "宋体", value: '"SimSun", "STSong", "Songti SC", serif' },
+  { label: "黑体", value: '"SimHei", "STHeiti", "Heiti SC", sans-serif' },
+  { label: "楷体", value: '"KaiTi", "STKaiti", "Kaiti SC", serif' },
+  { label: "仿宋", value: '"FangSong", "STFangsong", serif' },
+  { label: "Times New Roman", value: '"Times New Roman", serif' },
   { label: "Arial", value: "Arial, sans-serif" },
 ] as const;
 
@@ -1326,13 +1431,44 @@ git commit -m "feat: 实现章节导航侧边栏组件"
 
 ```tsx
 // frontend/src/components/PdfPreview/PdfPreview.tsx
+import { useState, useCallback } from 'react';
+import { Document, Page, pdfjs } from 'react-pdf';
+import 'react-pdf/dist/Page/AnnotationLayer.css';
+import 'react-pdf/dist/Page/TextLayer.css';
+
+// 配置 PDF.js Worker
+pdfjs.GlobalWorkerOptions.workerSrc = new URL(
+  'pdfjs-dist/build/pdf.worker.min.mjs',
+  import.meta.url,
+).toString();
+
 interface PdfPreviewProps {
   pdfUrl: string | null;
   onClose: () => void;
-  onDownload: () => void;
 }
 
-export default function PdfPreview({ pdfUrl, onClose, onDownload }: PdfPreviewProps) {
+export default function PdfPreview({ pdfUrl, onClose }: PdfPreviewProps) {
+  const [numPages, setNumPages] = useState(0);
+  const [pageNumber, setPageNumber] = useState(1);
+  const [scale, setScale] = useState(1.0);
+
+  const onDocumentLoadSuccess = useCallback(({ numPages }: { numPages: number }) => {
+    setNumPages(numPages);
+    setPageNumber(1);
+  }, []);
+
+  const handleDownload = async () => {
+    if (!pdfUrl) return;
+    const response = await fetch(pdfUrl);
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'thesis.pdf';
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   if (!pdfUrl) return null;
 
   return (
@@ -1340,18 +1476,24 @@ export default function PdfPreview({ pdfUrl, onClose, onDownload }: PdfPreviewPr
       <div className="pdf-preview-container">
         <div className="pdf-preview-header">
           <h3>PDF 预览</h3>
+          <div className="pdf-preview-controls">
+            <button onClick={() => setPageNumber(p => Math.max(p - 1, 1))} disabled={pageNumber <= 1}>上一页</button>
+            <span>{pageNumber} / {numPages}</span>
+            <button onClick={() => setPageNumber(p => Math.min(p + 1, numPages))} disabled={pageNumber >= numPages}>下一页</button>
+            <span className="toolbar-divider" />
+            <button onClick={() => setScale(s => Math.max(s - 0.25, 0.5))}>-</button>
+            <span>{Math.round(scale * 100)}%</span>
+            <button onClick={() => setScale(s => Math.min(s + 0.25, 3.0))}>+</button>
+          </div>
           <div className="pdf-preview-actions">
-            <button onClick={onDownload}>下载 PDF</button>
+            <button onClick={handleDownload}>下载 PDF</button>
             <button onClick={onClose}>关闭</button>
           </div>
         </div>
         <div className="pdf-preview-content">
-          <iframe
-            src={pdfUrl}
-            title="PDF Preview"
-            width="100%"
-            height="100%"
-          />
+          <Document file={pdfUrl} onLoadSuccess={onDocumentLoadSuccess} loading={<div>加载中...</div>}>
+            <Page pageNumber={pageNumber} scale={scale} renderTextLayer={true} renderAnnotationLayer={true} />
+          </Document>
         </div>
       </div>
     </div>
