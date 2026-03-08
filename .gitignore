@@ -325,11 +325,30 @@ Network Trash Folder
 Temporary Items
 .apdisk
 
+#################### Node.gitignore ####################
+
+node_modules/
+
+#################### LaTeX.gitignore ####################
+
+# LaTeX 编译输出
+output/
+*.aux
+*.toc
+*.bbl
+*.blg
+*.bcf
+*.run.xml
+*.synctex.gz
+
+#################### IDE.gitignore ####################
+
+.vscode/
+.idea/
+
 #################### Custom.gitignore ####################
 
 # add your custom gitignore here:
 !.gitignore
 !.gitsubmodules
 !.github
-
-

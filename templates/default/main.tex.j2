@@ -1,0 +1,16 @@
+\documentclass{template/thesis}
+\input{preamble}
+
+\begin{document}
+\input{cover}
+\input{abstract}
+\tableofcontents
+\newpage
+
+\BLOCK{ for chapter in chapters }
+\section{\VAR{chapter.title | escape_latex}}
+\input{chapters/\VAR{chapter.id}}
+\BLOCK{ endfor }
+
+\printbibliography
+\end{document}

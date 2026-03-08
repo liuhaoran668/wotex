@@ -1,0 +1,143 @@
+.llm-config-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.5);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 1000;
+}
+
+.llm-config-panel {
+  background: #fff;
+  border-radius: 8px;
+  padding: 24px;
+  width: 400px;
+  max-width: 90vw;
+  box-shadow: 0 4px 24px rgba(0, 0, 0, 0.15);
+}
+
+.llm-config-panel h3 {
+  margin: 0 0 16px;
+  font-size: 18px;
+  color: #333;
+}
+
+.llm-form-group {
+  margin-bottom: 12px;
+}
+
+.llm-form-group label {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 14px;
+  color: #555;
+}
+
+.llm-form-group input {
+  width: 100%;
+  padding: 8px 12px;
+  border: 1px solid #d0d0d0;
+  border-radius: 4px;
+  font-size: 14px;
+  box-sizing: border-box;
+}
+
+.llm-form-group input:focus {
+  outline: none;
+  border-color: #646cff;
+  box-shadow: 0 0 0 2px rgba(100, 108, 255, 0.15);
+}
+
+.llm-form-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.llm-form-actions button {
+  flex: 1;
+  padding: 8px 16px;
+  border: 1px solid #d0d0d0;
+  border-radius: 4px;
+  background: #f9f9f9;
+  cursor: pointer;
+  font-size: 14px;
+}
+
+.llm-form-actions button:hover {
+  border-color: #646cff;
+  background: #f0f0ff;
+}
+
+.llm-form-actions button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.llm-test-status {
+  margin: 12px 0 0;
+  padding: 8px 12px;
+  border-radius: 4px;
+  font-size: 13px;
+}
+
+.llm-test-success {
+  background: #f0fdf4;
+  color: #166534;
+  border: 1px solid #bbf7d0;
+}
+
+.llm-test-error {
+  background: #fef2f2;
+  color: #991b1b;
+  border: 1px solid #fecaca;
+}
+
+@media (prefers-color-scheme: dark) {
+  .llm-config-panel {
+    background: #1a1a2e;
+    color: #e0e0e0;
+  }
+
+  .llm-config-panel h3 {
+    color: #e0e0e0;
+  }
+
+  .llm-form-group label {
+    color: #aaa;
+  }
+
+  .llm-form-group input {
+    background: #16213e;
+    border-color: #444;
+    color: #e0e0e0;
+  }
+
+  .llm-form-group input:focus {
+    border-color: #646cff;
+  }
+
+  .llm-form-actions button {
+    background: #16213e;
+    border-color: #444;
+    color: #e0e0e0;
+  }
+
+  .llm-form-actions button:hover {
+    border-color: #646cff;
+    background: #1a1a3e;
+  }
+
+  .llm-test-success {
+    background: #052e16;
+    color: #86efac;
+    border-color: #166534;
+  }
+
+  .llm-test-error {
+    background: #450a0a;
+    color: #fca5a5;
+    border-color: #991b1b;
+  }
+}
