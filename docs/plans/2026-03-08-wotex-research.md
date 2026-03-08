@@ -2,6 +2,8 @@
 
 > 基于 6 个并行研究代理的成果汇总，用于指导 MVP 实现。
 
+> 本文档是 `design` 的技术细化，不单独定义产品边界。若与 `design` 的用户承诺冲突，以 `design` 为准；若与 `implementation` 的技术细节冲突，以本文档为准。
+
 ---
 
 ## 一、关键技术决策变更
@@ -49,9 +51,9 @@ latex_env = jinja2.Environment(
 )
 ```
 
-### 3. PDF 预览：react-pdf 替代 iframe
+### 3. PDF 预览：react-pdf 替代 iframe / 原始 PDF.js 直连方案
 
-**变更**：使用 `react-pdf`（wojtekmaj）替代浏览器 iframe。
+**变更**：使用 `react-pdf`（wojtekmaj）作为 PDF.js 的 React 封装实现，替代浏览器 iframe。
 
 **理由**：
 - 跨浏览器一致性（iframe 各浏览器 PDF 渲染器不同）
@@ -100,6 +102,10 @@ cmd = ['latexmk', '-pdfxe', '-interaction=nonstopmode', '-halt-on-error', main_t
 **理由**：
 - FastAPI 0.135+ 原生支持 `EventSourceResponse`
 - 显著提升用户体验（不用等待完整响应）
+
+**边界约束**：
+- 用户的 API URL、API Key、模型名称仍以本地存储为主
+- 如果后端提供 LLM 调用接口，配置应作为单次请求或会话级透传，不在服务端做持久化保存
 
 ### 8. AI 建议 Diff：tiptap-diff-suggestions
 

@@ -11,11 +11,18 @@
 **Design Doc:** `docs/plans/2026-03-08-wotex-design.md`
 **Research Doc:** `docs/plans/2026-03-08-wotex-research.md`
 
+### 文档执行规则
+
+- 产品目标、系统边界、用户承诺以 `design` 为准
+- 技术细节、库选型、工程实现以 `research` 为准
+- 本文档只负责开发顺序、任务拆分和交付步骤
+- 本文档若与 `design` 或 `research` 冲突，必须先按更高优先级文档修正后再执行
+
 ### 基于研究的关键技术决策
 
-1. **编辑器序列化**：使用 `getJSON()` / `setContent(json)` 替代 HTML，结构化数据更利于后端处理
+1. **编辑器序列化**：使用 `getJSON()` / `setContent(json)` 作为唯一主存储与后端契约，替代 HTML 和自定义 `Block[]`
 2. **Jinja2 分隔符**：采用 `\VAR{}` / `\BLOCK{}` 风格，LaTeX 社区最流行方案
-3. **PDF 预览**：使用 `react-pdf`（wojtekmaj）替代 iframe，支持分页/缩放/下载
+3. **PDF 预览**：使用 `react-pdf`（wojtekmaj）实现 PDF.js 预览能力，支持分页/缩放/下载
 4. **编译器封装**：使用 `latexmk -pdfxe` 替代手动多次 xelatex，自动处理目录/引用/biber
 5. **LaTeX 文档类**：使用 `ctexbook`，自动处理中文本地化
 6. **参考文献**：BibLaTeX + biber 后端，支持 `gb7714-2015` 国标
@@ -23,6 +30,7 @@
 8. **AI Diff**：集成 `@buddhima_a/tiptap-diff-suggestions` 实现建议接受/拒绝
 9. **特殊字符**：`escape_latex` 过滤器处理用户输入中的 LaTeX 特殊字符
 10. **中文字体**：跨平台 fallback 链（SimSun/STSong/Songti SC）+ ctex fontset 自动检测
+11. **LLM 配置边界**：前端 `localStorage` 保存用户配置，后端仅接收单次请求透传，不在服务端持久化保存
 
 ---
 
@@ -144,27 +152,14 @@ npm install -D @types/node
 ```typescript
 // frontend/src/types/document.ts
 
-export type BlockType = "heading1" | "heading2" | "heading3" | "paragraph" | "abstract" | "reference";
+import type { JSONContent } from "@tiptap/core";
 
-export interface TextBlock {
-  type: BlockType;
-  content: string;
-  font: string;
-  size: string;
-}
-
-export interface ImageBlock {
-  type: "image";
-  src: string;
-  caption: string;
-}
-
-export type Block = TextBlock | ImageBlock;
+export type DocumentContent = JSONContent;
 
 export interface Chapter {
   id: string;
   title: string;
-  blocks: Block[];
+  content: DocumentContent;
 }
 
 export interface GlobalConfig {
@@ -214,25 +209,12 @@ git commit -m "feat: 初始化前端项目脚手架 (React + TipTap)"
 ```python
 # backend/app/models/document.py
 from pydantic import BaseModel
-from typing import Literal
-
-BlockType = Literal["heading1", "heading2", "heading3", "paragraph", "abstract", "reference"]
-
-class TextBlock(BaseModel):
-    type: BlockType
-    content: str
-    font: str = "宋体"
-    size: str = "小四"
-
-class ImageBlock(BaseModel):
-    type: Literal["image"]
-    src: str
-    caption: str = ""
+from typing import Any
 
 class Chapter(BaseModel):
     id: str
     title: str
-    blocks: list[TextBlock | ImageBlock]
+    content: dict[str, Any]
 
 class GlobalConfig(BaseModel):
     title: str = ""
@@ -360,23 +342,23 @@ git commit -m "feat: 定义后端 Pydantic 数据模型"
 \begin{titlepage}
 \begin{center}
 \vspace*{2cm}
-{\heiti\zihao{-0} {{ global_config.university }}}\\[2cm]
+{\heiti\zihao{-0} \VAR{global_config.university | escape_latex}}\\[2cm]
 {\heiti\zihao{2} 毕业论文}\\[3cm]
-{\heiti\zihao{2} {{ global_config.title }}}\\[2cm]
-{\kaishu\zihao{3} {{ global_config.author }}}\\[1cm]
+{\heiti\zihao{2} \VAR{global_config.title | escape_latex}}\\[2cm]
+{\kaishu\zihao{3} \VAR{global_config.author | escape_latex}}\\[1cm]
 \end{center}
 \end{titlepage}
 ```
 
 ```latex
 % templates/default/abstract.tex.j2
-{% if abstract_zh %}
+\BLOCK{ if abstract_zh }
 \begin{center}
 {\heiti\zihao{3} 摘\quad 要}
 \end{center}
 \vspace{1em}
-{{ abstract_zh }}
-{% endif %}
+\VAR{abstract_zh}
+\BLOCK{ endif }
 
 \newpage
 ```
@@ -385,22 +367,8 @@ git commit -m "feat: 定义后端 Pydantic 数据模型"
 
 ```latex
 % templates/default/chapter.tex.j2
-{% for block in chapter.blocks %}
-{% if block.type == "heading2" %}
-\subsection{ {{- block.content -}} }
-{% elif block.type == "heading3" %}
-\subsubsection{ {{- block.content -}} }
-{% elif block.type == "paragraph" %}
-{{ block.content }}
-
-{% elif block.type == "image" %}
-\begin{figure}[htbp]
-\centering
-\includegraphics[width=0.8\textwidth]{ {{- block.src -}} }
-\caption{ {{- block.caption -}} }
-\end{figure}
-{% endif %}
-{% endfor %}
+% 章节正文由 TipTap JSON 序列化后直接注入
+\VAR{chapter_latex}
 ```
 
 **Step 4: 创建 main.tex 模板**
@@ -416,10 +384,10 @@ git commit -m "feat: 定义后端 Pydantic 数据模型"
 \tableofcontents
 \newpage
 
-{% for chapter in chapters %}
-\section{ {{- chapter.title -}} }
-\input{chapters/{{ chapter.id }}}
-{% endfor %}
+\BLOCK{ for chapter in chapters }
+\section{\VAR{chapter.title | escape_latex}}
+\input{chapters/\VAR{chapter.id}}
+\BLOCK{ endfor }
 
 \printbibliography
 \end{document}
@@ -491,7 +459,7 @@ def generate_latex_project(request: CompileRequest, project_id: str) -> str:
 
     context = {
         "global_config": request.global_config.model_dump(),
-        "chapters": [ch.model_dump() for ch in request.chapters],
+        "chapters": [ch.model_dump(exclude={"content"}) for ch in request.chapters],
     }
 
     # 渲染 main.tex
@@ -507,9 +475,10 @@ def generate_latex_project(request: CompileRequest, project_id: str) -> str:
     _render_template(env, "abstract.tex.j2", os.path.join(project_dir, "abstract.tex"), context)
 
     # 渲染每个章节
-    chapter_template = env.get_template("chapter.tex.j2")
     for chapter in request.chapters:
-        chapter_content = chapter_template.render(chapter=chapter.model_dump())
+        chapter_template = env.get_template("chapter.tex.j2")
+        chapter_latex = serialize_tiptap_json_to_latex(chapter.content)
+        chapter_content = chapter_template.render(chapter_latex=chapter_latex)
         chapter_path = os.path.join(project_dir, "chapters", f"{chapter.id}.tex")
         with open(chapter_path, "w", encoding="utf-8") as f:
             f.write(chapter_content)
@@ -535,7 +504,7 @@ def _render_template(env: Environment, template_name: str, output_path: str, con
         pass  # 模板不存在则跳过
 ```
 
-**注意：** Jinja2 使用 `\VAR{}` / `\BLOCK{}` 分隔符（LaTeX 社区标准方案），避免与 LaTeX 的 `{{ }}` 冲突。同时注册了 `escape_latex` filter 处理用户输入中的特殊字符。对应地，Task 4 中的 `.j2` 模板文件都需要使用 `\VAR{...}` 和 `\BLOCK{...}` 语法。
+**注意：** Jinja2 使用 `\VAR{}` / `\BLOCK{}` 分隔符（LaTeX 社区标准方案），避免与 LaTeX 的 `{{ }}` 冲突。同时注册了 `escape_latex` filter 处理用户输入中的特殊字符。章节正文不再直接消费自定义 `blocks`，而是统一走 TipTap JSON -> LaTeX 序列化器。
 
 **Step 2: Commit**
 
@@ -875,9 +844,6 @@ git commit -m "feat: 实现模板上传与解析 API"
 from openai import AsyncOpenAI
 from app.models.llm import LlmConfigModel
 
-# 运行时配置存储（单机无数据库，内存存储）
-_llm_config: LlmConfigModel | None = None
-
 SYSTEM_PROMPTS = {
     "polish": (
         "你是一位资深中文学术编辑。你的任务：\n"
@@ -902,33 +868,22 @@ SYSTEM_PROMPTS = {
 }
 
 
-def set_llm_config(config: LlmConfigModel):
-    global _llm_config
-    _llm_config = config
-
-
-def get_llm_config() -> LlmConfigModel | None:
-    return _llm_config
-
-
-def _get_client() -> AsyncOpenAI:
-    if not _llm_config:
-        raise ValueError("LLM 未配置，请先在设置中配置大模型参数")
+def _get_client(config: LlmConfigModel) -> AsyncOpenAI:
     return AsyncOpenAI(
-        api_key=_llm_config.api_key,
-        base_url=f"{_llm_config.url.rstrip('/')}/v1",
+        api_key=config.api_key,
+        base_url=f"{config.url.rstrip('/')}/v1",
     )
 
 
-async def chat_completion(text: str, action: str) -> str:
-    """调用大模型进行写作辅助（非流式）。"""
+async def chat_completion(config: LlmConfigModel, text: str, action: str) -> str:
+    """调用大模型进行写作辅助（非流式，会话级透传配置）。"""
     system_prompt = SYSTEM_PROMPTS.get(action)
     if not system_prompt:
         raise ValueError(f"不支持的操作: {action}")
 
-    client = _get_client()
+    client = _get_client(config)
     response = await client.chat.completions.create(
-        model=_llm_config.model_name,
+        model=config.model_name,
         messages=[
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": text},
@@ -938,15 +893,15 @@ async def chat_completion(text: str, action: str) -> str:
     return response.choices[0].message.content
 
 
-async def chat_completion_stream(text: str, action: str):
-    """调用大模型进行写作辅助（流式 SSE）。"""
+async def chat_completion_stream(config: LlmConfigModel, text: str, action: str):
+    """调用大模型进行写作辅助（流式 SSE，会话级透传配置）。"""
     system_prompt = SYSTEM_PROMPTS.get(action)
     if not system_prompt:
         raise ValueError(f"不支持的操作: {action}")
 
-    client = _get_client()
+    client = _get_client(config)
     stream = await client.chat.completions.create(
-        model=_llm_config.model_name,
+        model=config.model_name,
         messages=[
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": text},
@@ -959,13 +914,10 @@ async def chat_completion_stream(text: str, action: str):
             yield chunk.choices[0].delta.content
 
 
-async def test_connection() -> dict:
+async def test_connection(config: LlmConfigModel) -> dict:
     """测试大模型连接是否可用。"""
-    if not _llm_config:
-        return {"status": "error", "message": "LLM 未配置"}
-
     try:
-        result = await chat_completion("你好", "polish")
+        result = await chat_completion(config, "你好", "polish")
         return {"status": "ok", "message": "连接成功"}
     except Exception as e:
         return {"status": "error", "message": str(e)}
@@ -994,46 +946,24 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 from app.models.llm import LlmConfigModel, LlmChatRequest, LlmChatResponse
 from app.services.llm_client import (
-    set_llm_config, get_llm_config, chat_completion,
-    chat_completion_stream, test_connection,
+    chat_completion, chat_completion_stream, test_connection,
 )
 
 router = APIRouter(prefix="/api/llm", tags=["llm"])
 
 
-@router.post("/config")
-async def save_llm_config(config: LlmConfigModel):
-    """保存大模型配置。"""
-    set_llm_config(config)
-    return {"status": "ok", "message": "配置已保存"}
-
-
-@router.get("/config")
-async def get_config():
-    """获取当前大模型配置（隐藏 API Key）。"""
-    config = get_llm_config()
-    if not config:
-        return {"configured": False}
-    return {
-        "configured": True,
-        "url": config.url,
-        "model_name": config.model_name,
-        "api_key_set": bool(config.api_key),
-    }
-
-
-@router.get("/test")
-async def test_llm():
+@router.post("/test")
+async def test_llm(config: LlmConfigModel):
     """测试大模型连接。"""
-    result = await test_connection()
+    result = await test_connection(config)
     return result
 
 
 @router.post("/chat", response_model=LlmChatResponse)
-async def llm_chat(request: LlmChatRequest):
-    """写作辅助：润色/续写/缩写/翻译（非流式）。"""
+async def llm_chat(request: LlmChatRequest, config: LlmConfigModel):
+    """写作辅助：润色/续写/缩写/翻译（非流式，会话级透传配置）。"""
     try:
-        result = await chat_completion(request.text, request.action)
+        result = await chat_completion(config, request.text, request.action)
         return LlmChatResponse(result=result)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -1042,11 +972,11 @@ async def llm_chat(request: LlmChatRequest):
 
 
 @router.post("/stream")
-async def llm_stream(request: LlmChatRequest):
+async def llm_stream(request: LlmChatRequest, config: LlmConfigModel):
     """写作辅助：流式 SSE 输出，用户实时看到 AI 逐字生成。"""
     async def generate():
         try:
-            async for token in chat_completion_stream(request.text, request.action):
+            async for token in chat_completion_stream(config, request.text, request.action):
                 yield f"data: {token}\n\n"
             yield "data: [DONE]\n\n"
         except Exception as e:
@@ -1082,6 +1012,7 @@ git commit -m "feat: 实现 LLM 配置与写作辅助 API"
 
 ```tsx
 // frontend/src/components/Editor/Editor.tsx
+import type { JSONContent } from "@tiptap/core";
 import { useEditor, EditorContent } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import Underline from "@tiptap/extension-underline";
@@ -1093,8 +1024,8 @@ import Image from "@tiptap/extension-image";
 import Placeholder from "@tiptap/extension-placeholder";
 
 interface EditorProps {
-  content: string;
-  onUpdate: (content: string) => void;
+  content: JSONContent;
+  onUpdate: (content: JSONContent) => void;
 }
 
 export default function Editor({ content, onUpdate }: EditorProps) {
@@ -1113,7 +1044,7 @@ export default function Editor({ content, onUpdate }: EditorProps) {
     ],
     content,
     onUpdate: ({ editor }) => {
-      onUpdate(editor.getHTML());
+      onUpdate(editor.getJSON());
     },
   });
 
@@ -1896,7 +1827,7 @@ function App() {
     ],
     content: chapterContents[activeChapterId] || "",
     onUpdate: ({ editor }) => {
-      updateChapterContent(activeChapterId, editor.getHTML());
+      updateChapterContent(activeChapterId, editor.getJSON());
     },
   });
 
@@ -1926,10 +1857,10 @@ function App() {
   const handleSelectChapter = (id: string) => {
     // 保存当前章节内容
     if (editor) {
-      updateChapterContent(activeChapterId, editor.getHTML());
+      updateChapterContent(activeChapterId, editor.getJSON());
       // 切换到新章节
       setActiveChapterId(id);
-      editor.commands.setContent(chapterContents[id] || "");
+      editor.commands.setContent(chapterContents[id] || { type: "doc", content: [] });
     }
   };
 

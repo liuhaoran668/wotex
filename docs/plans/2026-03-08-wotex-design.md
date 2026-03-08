@@ -4,6 +4,28 @@
 
 ## 一、整体架构
 
+## 0. 文档优先级与裁决规则
+
+后续实现统一按以下优先级执行：
+
+1. `design`：定义产品目标、系统边界、核心架构与用户承诺，是最高规范
+2. `research`：定义技术选型与实现修正，用于细化 `design` 并覆盖过时实现细节
+3. `implementation`：定义开发顺序、任务拆分与交付步骤，必须同时符合 `design` 与 `research`
+
+冲突处理规则：
+
+- 产品语义、用户承诺、系统边界冲突时，以 `design` 为准
+- 技术方案、库选型、工程细节冲突时，以 `research` 为准
+- 任务执行顺序与里程碑拆分，以 `implementation` 为准
+- 若 `research` 的技术建议改变了 `design` 的产品承诺，必须先回写 `design`，再更新 `implementation`
+
+当前统一约束：
+
+- 编辑器内容主存储统一使用 TipTap / ProseMirror JSON，不使用 HTML 作为后端契约
+- PDF 预览在产品层记为 PDF.js 能力，具体实现统一采用 `react-pdf`
+- LaTeX 编译在产品层记为 XeLaTeX 能力，具体实现统一采用 `latexmk -pdfxe`
+- 大模型配置以本地存储为准，不作为服务端持久配置保存
+
 ```
 ┌─────────────────────────────────────────────┐
 │                 Frontend (React)             │
